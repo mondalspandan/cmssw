@@ -180,10 +180,29 @@ void JetTaggerTableProducer<T>::produce(edm::Event &iEvent, const edm::EventSetu
   std::vector<std::vector<float>> lt_e_nLT(n_lt_, std::vector<float>(nJets));
 
   if (!tag_infos->empty()) {
+    // Tag infos are built on the tagger's (uncorrected, raw-pT ordered) jet collection, which
+    // differs in content and order from the output jets after the Nano re-JEC and selection.
+    // Match each output jet to its tag info by jet direction (unchanged by JEC), not by position.
     for (unsigned i_jet = 0; i_jet < nJets; ++i_jet) {
       // jet loop reads tag info instead of constituent info
 
-      const auto &taginfo = (*tag_infos)[i_jet];
+      const auto &jet = jets->at(i_jet);
+      int matched = -1;
+      double bestDR2 = 1e-6;  // identical axis up to float precision
+      for (unsigned i_info = 0; i_info < tag_infos->size(); ++i_info) {
+        const auto &infoJet = (*tag_infos)[i_info].jet();
+        if (infoJet.isNull())
+          continue;
+        const double dR2 = reco::deltaR2(jet.eta(), jet.phi(), infoJet->eta(), infoJet->phi());
+        if (dR2 < bestDR2) {
+          bestDR2 = dR2;
+          matched = static_cast<int>(i_info);
+        }
+      }
+      if (matched < 0)
+        continue;  // no tag info for this jet: keep default (zero) entries
+
+      const auto &taginfo = (*tag_infos)[matched];
       const auto &features = taginfo.features();
 
       // jet.pt and jet.eta as well as other jet variables (ShallowTagInfo) already included (via DeepCSV)

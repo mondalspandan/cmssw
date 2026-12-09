@@ -39,6 +39,9 @@ constexpr char kEncoderOutput[] = "/Encoder/layers.5/Add_1_output_0";
 constexpr char kCLSOutput[] = "/cls_norm/Mul_1_output_0";
 constexpr char kLinearOutput[] = "/Linear/Gemm_output_0";
 constexpr char kIndexProduct[] = "UParTLatentTable";
+// Per-jet latent row index, keyed by jet reference like the UParT scores so that
+// PAT embeds it and it follows each jet through the Nano re-JEC and re-sorting.
+constexpr char kRowProduct[] = "latentRow";
 constexpr char kCLSProduct[] = "UParTCLSValuesTable";
 constexpr char kMLPProduct[] = "UParTMLPValuesTable";
 constexpr char kEncoderProduct[] = "UParTEncoderValuesTable";
@@ -48,7 +51,7 @@ struct TensorResult {
 };
 
 struct LatentTables {
-  std::vector<int> jetIdx;
+  std::size_t nRows = 0;
   std::vector<uint32_t> clsOffset, clsLength;
   std::vector<uint32_t> mlpOffset, mlpLength;
   std::vector<uint32_t> encoderOffset, encoderLength;
@@ -262,6 +265,7 @@ LatentFeaturesJetTagsProducer::LatentFeaturesJetTagsProducer(const edm::Paramete
 
   for (const auto& name : flavNames_)
     produces<JetTagCollection>(name);
+  produces<JetTagCollection>(kRowProduct);
   produces<nanoaod::FlatTable>(kIndexProduct);
   if (saveCLS_)
     produces<nanoaod::FlatTable>(kCLSProduct);
@@ -301,13 +305,16 @@ void LatentFeaturesJetTagsProducer::produce(edm::Event& event, const edm::EventS
   event.getByToken(src_, tagInfos);
 
   std::vector<std::unique_ptr<JetTagCollection>> outputTags;
+  std::unique_ptr<JetTagCollection> rowTags;
   if (!tagInfos->empty()) {
     auto refToProd = edm::makeRefToBaseProdFrom(tagInfos->front().jet(), event);
     for (std::size_t i = 0; i < flavNames_.size(); ++i)
       outputTags.emplace_back(std::make_unique<JetTagCollection>(refToProd));
+    rowTags = std::make_unique<JetTagCollection>(refToProd);
   } else {
     for (std::size_t i = 0; i < flavNames_.size(); ++i)
       outputTags.emplace_back(std::make_unique<JetTagCollection>());
+    rowTags = std::make_unique<JetTagCollection>();
   }
 
   LatentTables tables;
@@ -341,9 +348,12 @@ void LatentFeaturesJetTagsProducer::produce(edm::Event& event, const edm::EventS
     for (std::size_t i = 0; i < flavNames_.size(); ++i)
       (*outputTags[i])[jetRef] = standardOutput[i];
 
-    const bool selected = jetRef.isNonnull() && jetCut_(*jetRef);
+    // Only jets with filled UParT features get a row; jet_cut acts on the tagger's
+    // (uncorrected) jets and only limits table size, not the jet-row association.
+    const bool selected = tagInfo.features().is_filled && jetRef.isNonnull() && jetCut_(*jetRef);
+    (*rowTags)[jetRef] = selected ? static_cast<float>(selectedJetIndex) : -1.f;
     if (selected) {
-      tables.jetIdx.push_back(selectedJetIndex);
+      ++tables.nRows;
       if (saveCLS_)
         appendValues(cls, tables.clsValues, tables.clsOffset.emplace_back(), tables.clsLength.emplace_back(), "CLS");
       if (saveMLP_)
@@ -360,12 +370,13 @@ void LatentFeaturesJetTagsProducer::produce(edm::Event& event, const edm::EventS
 
   for (std::size_t i = 0; i < flavNames_.size(); ++i)
     event.put(std::move(outputTags[i]), flavNames_[i]);
+  event.put(std::move(rowTags), kRowProduct);
   putLatentTables(event, tables);
 }
 
 void LatentFeaturesJetTagsProducer::putLatentTables(edm::Event& event, LatentTables& tables) const {
-  auto index = std::make_unique<nanoaod::FlatTable>(tables.jetIdx.size(), "JetUParTLatent", false);
-  index->addColumn<int>("jetIdx", tables.jetIdx, "Index of the corresponding Jet row");
+  // One row per latent jet; Jet_uparTLatentRow gives each Nano jet its row here.
+  auto index = std::make_unique<nanoaod::FlatTable>(tables.nRows, "JetUParTLatent", false);
   if (saveCLS_) {
     index->addColumn<uint32_t>("clsOffset", tables.clsOffset, "Offset into JetUParTCLSValues");
     index->addColumn<uint32_t>("clsLength", tables.clsLength, "Length in JetUParTCLSValues");

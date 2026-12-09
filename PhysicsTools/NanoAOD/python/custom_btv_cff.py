@@ -763,11 +763,21 @@ def BTVCustomNanoAOD_LatentFeatures(process, CLS=True, MLP=True, InputEncoder=Tr
         CLS=cms.bool(CLS),
         MLP=cms.bool(MLP),
         InputEncoder=cms.bool(InputEncoder),
-        jet_cut=finalJetsPuppi.cut,
+        # Applied to the tagger's jets, i.e. RAW (uncorrected) pT > 15. It only decides
+        # which jets get a latent row; Jet_uparTLatentRow is -1 for Nano jets without one.
+        jet_cut=cms.string("pt > 15"),
     )
     if not getPatAlgosToolsTask(process).replace(old, new):
         raise RuntimeError("The positive AK4 UParT producer was not found in patAlgosToolsTask")
     setattr(process, label, new)
+
+    # Carry each jet's latent row through PAT like the UParT scores (ref-keyed), and
+    # expose it in the Nano Jet table: Jet_uparTLatentRow = row in the latent tables.
+    process.updatedPatJetsTransientCorrectedPuppiWithDeepInfo.discriminatorSources.append(
+        cms.InputTag(label, "latentRow"))
+    process.jetPuppiTable.variables.uparTLatentRow = Var(
+        "bDiscriminator('pfUnifiedParticleTransformerAK4JetTags:latentRow')", "int16",
+        doc="Row in the JetUParTLatent/CLS/MLP/Encoder tables for this jet, -1 if none")
 
     table_keep = "keep nanoaodFlatTable_{}_UParT*_*".format(label)
     for output in process.outputModules_().values():
